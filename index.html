@@ -312,17 +312,26 @@ function setupHTML(lo){
     <div class="t13 mut" style="padding-top:14px">Used only to show accurate rates and check what's available — no spam, no obligation.</div>`;
   }else if(idx===2){
     body=`${backLink()}
-    <h1 class="t28" style="margin:6px 0 20px;font-weight:700">Are you moving, or switching?</h1>
-    <div style="display:flex;flex-direction:column;gap:10px">
-      ${opt('setup-moving','Moving',"I'm moving in",'We can have you connected by tomorrow',S.quote.moving==='Moving')}
-      ${opt('setup-moving','Switching',"I'm switching providers",'We handle the switch — nothing to cancel',S.quote.moving==='Switching')}
-    </div>`;
-  }else if(idx===3){
-    body=`${backLink()}
     <h1 class="t28" style="margin:6px 0 20px;font-weight:700">Already with Origin?</h1>
     <div style="display:flex;flex-direction:column;gap:10px">
       ${opt('setup-existing','Yes','Yes, I have an account',"We'll link this quote to your account",S.quote.existing==='Yes')}
       ${opt('setup-existing','No',"No, I'm new to Origin",'',S.quote.existing==='No')}
+    </div>`;
+  }else if(idx===3){
+    // Situation options depend on customer status: existing customers are
+    // either moving or changing/renewing — never "switching providers".
+    body=S.quote.existing==='Yes'
+      ?`${backLink()}
+    <h1 class="t28" style="margin:6px 0 20px;font-weight:700">What would you like to do?</h1>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      ${opt('setup-moving','Moving',"I'm moving house",'We can have you connected by tomorrow',S.quote.moving==='Moving')}
+      ${opt('setup-moving','Renew','Change or renew my plan','Compare plans on your current account',S.quote.moving==='Renew')}
+    </div>`
+      :`${backLink()}
+    <h1 class="t28" style="margin:6px 0 20px;font-weight:700">Are you moving, or switching?</h1>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      ${opt('setup-moving','Moving',"I'm moving in",'We can have you connected by tomorrow',S.quote.moving==='Moving')}
+      ${opt('setup-moving','Switching',"I'm switching providers",'We handle the switch — nothing to cancel',S.quote.moving==='Switching')}
     </div>`;
   }else{
     const on=p=>S.quote.products.includes(p);
@@ -550,7 +559,7 @@ function quoteHTML(lo){
   const inner=`
   <div style="text-align:center;padding-bottom:18px">
     <h1 class="t28" style="margin:0 0 6px;font-weight:700">Your quote</h1>
-    <div class="t13 mut">${quoteRef()} · ${S.quote.address||'No address'}${S.quote.moving==='Moving'?' · moving in':''}${S.quote.existing==='Yes'?' · existing customer':''}</div>
+    <div class="t13 mut">${quoteRef()} · ${S.quote.address||'No address'}${S.quote.moving==='Moving'?' · moving in':S.quote.moving==='Renew'?' · plan change':''}${S.quote.existing==='Yes'?' · existing customer':''}</div>
   </div>
   ${rows.length?`<div style="display:flex;flex-direction:column;gap:12px">${rows.join('')}</div>`
     :`<div class="t15 mid" style="text-align:center;padding:20px 0">No products selected yet. <button data-act="edit-products" class="qlink t15">Choose products</button></div>`}
@@ -739,8 +748,8 @@ document.addEventListener('click',e=>{
     case'step-back':
       if(S.step==='setup'&&S.setupIdx>1){S.setupIdx--;render();}
       break;
-    case'setup-moving':S.quote.moving=v;S.setupIdx=3;render();break;
-    case'setup-existing':S.quote.existing=v;S.setupIdx=4;render();break;
+    case'setup-existing':S.quote.existing=v;S.setupIdx=3;render();break;
+    case'setup-moving':S.quote.moving=v;S.setupIdx=4;render();break;
     case'setup-product':{
       const i=S.quote.products.indexOf(v);
       if(i>=0)S.quote.products.splice(i,1);
