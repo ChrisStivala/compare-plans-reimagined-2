@@ -198,15 +198,19 @@ function priceBlockHTML(plan,gas,big){
 /* ── State ──────────────────────────────────────────────────── */
 const PRODUCTS=['Electricity','Natural gas','LPG bottles','Internet'];
 const PROD_STEP={'Electricity':'elec','Natural gas':'gasp','LPG bottles':'lpg','Internet':'net'};
+// Medibank-style stated assumptions: land on plans priced for a defaulted
+// profile, disclosed in an editable panel. The wizard is the edit flow.
+const DEFAULT_QUOTE=()=>({address:'',ces:false,moving:'Switching',existing:'No',products:['Electricity','Natural gas','Internet'],elecPlan:null,gasPlan:null,lpg:null,net:null,addons:[]});
 const S={
   vw:window.innerWidth,
-  step:'setup',setupIdx:1,
-  quote:{address:'',ces:false,moving:null,existing:null,products:[],elecPlan:null,gasPlan:null,lpg:null,net:null,addons:[]},
+  step:'elec',setupIdx:1,
+  quote:DEFAULT_QUOTE(),
   answers:{household:'m'},
   addrValue:'',
+  editing:false,returnStep:null,cesSeen:false,pendingAfterCes:null,_snap:null,
   addonSel:{GreenPower:false,EVPowerUp:false},
   netTier:'500',lpgQty:2,
-  sheet:{view:null,planId:null},
+  sheet:{view:null,planId:null,pendingPlan:null,value:'',repriced:false},
   form:{name:'',email:'',mobile:'',conc:null,life:null},
   quoteRef:null,
   activeModal:null,modalClosing:false
@@ -279,6 +283,19 @@ function stepperHTML(cur){
 function focusShell(lo,inner,cur){
   return`${cur?stepperHTML(cur):''}<div style="max-width:640px;margin:0 auto;padding:${lo.isMobile?'20px 16px 64px':'28px 24px 80px'};animation:cpFade .3s ease">${inner}</div>`;
 }
+function situationLabel(){
+  const ex=S.quote.existing==='Yes';
+  if(ex) return S.quote.moving==='Moving'?'an existing customer moving home':'an existing customer after a better plan';
+  return S.quote.moving==='Moving'?'a new customer moving in':'a new customer switching for a better plan';
+}
+// The Medibank pattern: every price qualified by visible, editable assumptions.
+function assumePanelHTML(){
+  const where=S.quote.address?`<strong>${shortAddr()}</strong>`:'<strong>postcode 3000</strong>';
+  return`<div style="background:#F7F7F7;border-radius:16px;padding:14px 18px;display:flex;align-items:center;gap:14px;margin-bottom:18px">
+  <div class="t13 mid" style="flex:1 1 auto;min-width:0">Prices are based on ${where} · <strong>${situationLabel()}</strong> · a <strong data-act="est-modal" style="cursor:pointer;text-decoration:underline dotted;text-decoration-color:#C4C4C4;text-underline-offset:3px">${HH[S.answers.household].label.replace(' people',' person')} home</strong>.</div>
+  <button data-act="edit-details" class="t13" style="border:1.5px solid #C9C9C9;background:#fff;border-radius:18px;padding:8px 14px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0">Edit my details ✎</button>
+</div>`;
+}
 function backLink(label){
   return`<button data-act="step-back" class="t13 mid" style="border:0;background:none;cursor:pointer;padding:6px 0;font-weight:600">← ${label||'Back'}</button>`;
 }
@@ -294,7 +311,7 @@ function suggestListHTML(value){
 }
 function setupHTML(lo){
   const idx=S.setupIdx;
-  const prog=`<div class="t13 mut" style="font-weight:600;text-transform:uppercase;letter-spacing:.05em;padding-bottom:14px">Get a quote · ${idx} of 4</div>`;
+  const prog=`<div class="t13 mut" style="font-weight:600;text-transform:uppercase;letter-spacing:.05em;padding-bottom:14px">Your details · ${idx} of 4</div>`;
   const opt=(act,v,label,sub,on)=>`<button data-act="${act}" data-v="${v}" class="q-opt t15${on?' on':''}">
     <span style="display:flex;flex-direction:column;gap:1px;text-align:left"><span>${label}</span>${sub?`<span class="t13" style="font-weight:400;${on?'color:rgba(255,255,255,.75)':'color:#909090'}">${sub}</span>`:''}</span>
     ${on?'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 L10 17.5 L19 7"></path></svg>':''}
@@ -302,7 +319,8 @@ function setupHTML(lo){
   let body='';
   if(idx===1){
     body=`
-    <h1 class="t28" style="margin:0 0 6px;font-weight:700">Where's the property?</h1>
+    <button data-act="setup-cancel" class="t13 mid" style="border:0;background:none;cursor:pointer;padding:6px 0;font-weight:600">← Back to plans</button>
+    <h1 class="t28" style="margin:6px 0 6px;font-weight:700">Where's the property?</h1>
     <p class="t15 mid" style="margin:0 0 20px">Your address determines the plans, prices and offers available to you.</p>
     <div style="display:flex;align-items:center;gap:10px;border:1.5px solid #232323;border-radius:30px;padding:13px 18px">
       <cp-icon name="SearchSolid" size="22"></cp-icon>
@@ -318,20 +336,16 @@ function setupHTML(lo){
       ${opt('setup-existing','No',"No, I'm new to Origin",'',S.quote.existing==='No')}
     </div>`;
   }else if(idx===3){
-    // Situation options depend on customer status: existing customers are
-    // either moving or changing/renewing — never "switching providers".
-    body=S.quote.existing==='Yes'
-      ?`${backLink()}
-    <h1 class="t28" style="margin:6px 0 20px;font-weight:700">What would you like to do?</h1>
+    // Same two answers for everyone; the "better plan" sub-line depends on
+    // customer status (existing = change/renew, new = we handle the switch).
+    const ex=S.quote.existing==='Yes';
+    body=`${backLink()}
+    <h1 class="t28" style="margin:6px 0 20px;font-weight:700">Why are you comparing plans?</h1>
     <div style="display:flex;flex-direction:column;gap:10px">
-      ${opt('setup-moving','Moving',"I'm moving house",'We can have you connected by tomorrow',S.quote.moving==='Moving')}
-      ${opt('setup-moving','Renew','Change or renew my plan','Compare plans on your current account',S.quote.moving==='Renew')}
-    </div>`
-      :`${backLink()}
-    <h1 class="t28" style="margin:6px 0 20px;font-weight:700">Are you moving, or switching?</h1>
-    <div style="display:flex;flex-direction:column;gap:10px">
-      ${opt('setup-moving','Moving',"I'm moving in",'We can have you connected by tomorrow',S.quote.moving==='Moving')}
-      ${opt('setup-moving','Switching',"I'm switching providers",'We handle the switch — nothing to cancel',S.quote.moving==='Switching')}
+      ${opt('setup-moving','Moving',"I'm moving to a new home",'We can have you connected by tomorrow',S.quote.moving==='Moving')}
+      ${ex
+        ?opt('setup-moving','Renew',"I'm not moving, but I want a better plan",'Compare plans on your current account',S.quote.moving==='Renew')
+        :opt('setup-moving','Switching',"I'm not moving, but I want a better plan",'We handle the switch — nothing to cancel',S.quote.moving==='Switching')}
     </div>`;
   }else{
     const on=p=>S.quote.products.includes(p);
@@ -388,13 +402,11 @@ function rowCardHTML(plan,ctx,i){
 function elecHTML(lo){
   const ctx={...elecPlans(),gasView:false};
   const inner=`
-  <h1 class="t28" style="margin:0 0 6px;font-weight:700;text-align:center">Choose your electricity plan</h1>
-  <div class="t13 mut" style="text-align:center;padding-bottom:4px">
-    Estimates for a <span data-act="est-modal" class="cp-link">${HH[S.answers.household].label.replace(' people',' person')} home</span> at ${shortAddr()}
-  </div>
+  <h1 class="t28" style="margin:0 0 14px;font-weight:700;text-align:center">Choose your electricity plan</h1>
+  ${assumePanelHTML()}
   ${S.quote.moving==='Moving'?`<div class="t13 grn" style="text-align:center;padding-bottom:4px">Moving in? We can have you connected by tomorrow.</div>`:''}
   ${S.quote.ces?`<div class="t13" style="text-align:center;color:#B15A00;font-weight:600;padding-bottom:4px">Embedded network — ${elecPlans().primary.length} plans available at this address</div>`:''}
-  <div style="display:flex;flex-direction:column;gap:14px;padding-top:14px">
+  <div style="display:flex;flex-direction:column;gap:14px;padding-top:4px">
     ${ctx.primary.map((p,i)=>rowCardHTML(p,ctx,i)).join('')}
   </div>
   ${ctx.specialty.length?`
@@ -408,10 +420,8 @@ function elecHTML(lo){
 function gaspHTML(lo){
   const ctx={primary:[BASE_PLANS[0],BASE_PLANS[1]],specialty:[],rec:recommendation(),gasView:true};
   const inner=`
-  <h1 class="t28" style="margin:0 0 6px;font-weight:700;text-align:center">Choose your gas plan</h1>
-  <div class="t13 mut" style="text-align:center;padding-bottom:14px">
-    Estimates for a <span data-act="est-modal" class="cp-link">${HH[S.answers.household].label.replace(' people',' person')} home</span> at ${shortAddr()}
-  </div>
+  <h1 class="t28" style="margin:0 0 14px;font-weight:700;text-align:center">Choose your gas plan</h1>
+  ${assumePanelHTML()}
   <div style="display:flex;flex-direction:column;gap:14px">
     ${ctx.primary.map((p,i)=>rowCardHTML(p,ctx,i)).join('')}
   </div>
@@ -427,8 +437,9 @@ function lpgHTML(lo){
     </button>`;
   };
   const inner=`
-  <h1 class="t28" style="margin:0 0 6px;font-weight:700;text-align:center">LPG bottles</h1>
-  <p class="t15 mid" style="margin:0 0 18px;text-align:center">45kg exchange bottles, delivered to ${shortAddr()}.</p>
+  <h1 class="t28" style="margin:0 0 14px;font-weight:700;text-align:center">LPG bottles</h1>
+  ${assumePanelHTML()}
+  <p class="t15 mid" style="margin:0 0 18px;text-align:center">45kg exchange bottles, delivered to ${shortAddr()||'your door'}.</p>
   <div style="display:flex;flex-direction:column;gap:10px;max-width:420px;margin:0 auto">
     ${opt(1)}${opt(2)}
   </div>
@@ -449,8 +460,9 @@ function netHTML(lo){
     </button>`;
   }).join('');
   const inner=`
-  <h1 class="t28" style="margin:0 0 6px;font-weight:700;text-align:center">Choose your internet speed</h1>
-  <p class="t15 mid" style="margin:0 0 18px;text-align:center">nbn® at ${shortAddr()} — month to month, no lock-in.</p>
+  <h1 class="t28" style="margin:0 0 14px;font-weight:700;text-align:center">Choose your internet speed</h1>
+  ${assumePanelHTML()}
+  <p class="t15 mid" style="margin:0 0 18px;text-align:center">nbn® ${shortAddr()?`at ${shortAddr()}`:'internet'} — month to month, no lock-in.</p>
   <div style="display:flex;flex-direction:column;gap:10px;max-width:420px;margin:0 auto">${opts}</div>
   <div class="t13 mut" style="text-align:center;padding-top:12px;max-width:420px;margin:0 auto">Prices per month for new nbn connections. Typical evening speeds may vary by address and network.</div>
   <div style="max-width:420px;margin:18px auto 0;display:flex;flex-direction:column;gap:8px">
@@ -477,6 +489,7 @@ function planSheetHTML(lo){
   const plan=planById(S.sheet.planId);if(!plan)return'';
   const gasView=S.step==='gasp';
   const inner=`
+  ${S.sheet.repriced?`<div class="t13" style="display:flex;align-items:center;gap:8px;background:#F0F7F2;border-radius:12px;padding:10px 14px;color:#0E7B3D;font-weight:600">${tick}Prices updated for ${shortAddr()}</div>`:''}
   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
     <div style="display:flex;align-items:center;gap:14px">
       <div style="width:48px;height:48px;display:flex;align-items:center;justify-content:center">${picto(plan,46)}</div>
@@ -501,7 +514,10 @@ function planSheetHTML(lo){
   <div style="display:flex;gap:18px">
     <a href="#" class="t13 mut">Energy fact sheet</a><a href="#" class="t13 mut">Terms &amp; conditions</a>
   </div>
-  <button data-act="select" data-v="${plan.id}" class="cta t15" style="width:100%">Select plan</button>`;
+  <button data-act="select" data-v="${plan.id}" class="cta t15" style="width:100%">${S.quote.address?'Select plan':'Enter address to continue'}</button>`;
+  return sheetShell(lo,inner);
+}
+function sheetShell(lo,inner){
   return`<div id="sheet-overlay" style="position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);display:flex;align-items:${lo.isMobile?'flex-end':'center'};justify-content:center;padding:${lo.isMobile?'0':'24px'};animation:cpFade .2s ease">
   <div id="sheet-panel" style="${lo.isMobile
     ?'position:absolute;left:0;right:0;bottom:0;max-height:88vh;border-radius:20px 20px 0 0;animation:cpSlideUp .3s cubic-bezier(.22,.61,.36,1)'
@@ -510,19 +526,58 @@ function planSheetHTML(lo){
   </div>
 </div>`;
 }
+// Address gate: asked only at the moment of Select, with the plan in view.
+function addrSheetHTML(lo){
+  const pend=S.sheet.pendingPlan?planById(S.sheet.pendingPlan):null;
+  const gasView=S.step==='gasp';
+  const recap=pend?`<div style="background:#F7F7F7;border-radius:14px;padding:14px 16px;display:flex;align-items:center;gap:12px">
+    <div style="width:36px;height:36px;flex-shrink:0;display:flex;align-items:center;justify-content:center">${picto(pend,34)}</div>
+    <div style="flex:1 1 auto;min-width:0">
+      <div class="t13 mut">${pend.name}</div>
+      <div class="t15" style="font-weight:700">${gasView?'Natural gas — single rate':pend.benefit}</div>
+    </div>
+    <span class="t15" style="font-weight:700;white-space:nowrap">${$f(est(pend,gasView).cost)}<span class="t13" style="font-weight:600">/year</span></span>
+  </div>`:'';
+  const inner=`
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px">
+    <span class="t17" style="font-weight:700;text-wrap:balance">Last step before your exact price</span>
+    ${closeBtn}
+  </div>
+  ${recap}
+  <span class="t13 mut">Your address determines your network and final prices — no spam, no obligation.</span>
+  <div style="display:flex;align-items:center;gap:10px;border:1.5px solid #232323;border-radius:30px;padding:13px 18px">
+    <cp-icon name="SearchSolid" size="22"></cp-icon>
+    <input id="gate-input" class="cp-input" placeholder="Start typing your address…" autocomplete="off" value="${S.sheet.value.replace(/"/g,'&quot;')}" style="flex:1 1 auto;min-width:0;border:0;outline:none;background:transparent;font-family:gordita;font-weight:700;font-size:16px;color:#232323;padding:0">
+  </div>
+  <div id="gate-list" style="display:flex;flex-direction:column;max-height:${lo.isMobile?'38vh':'260px'};overflow-y:auto">${suggestListHTML(S.sheet.value)}</div>`;
+  return sheetShell(lo,inner);
+}
 function renderSheet(){
   const lo=L();
-  document.getElementById('sheet-layer').innerHTML=S.sheet.view==='plan'?planSheetHTML(lo):'';
-  if(S.sheet.view!=='plan') return;
+  const v=S.sheet.view;
+  document.getElementById('sheet-layer').innerHTML=v==='plan'?planSheetHTML(lo):v==='address'?addrSheetHTML(lo):'';
+  if(!v) return;
   const ov=document.getElementById('sheet-overlay');
   if(ov) ov.addEventListener('click',e=>{if(e.target===ov) closeSheet();});
+  if(v==='address'){
+    const inp=document.getElementById('gate-input');
+    if(inp){
+      inp.focus();
+      inp.setSelectionRange(inp.value.length,inp.value.length);
+      inp.addEventListener('input',e=>{
+        S.sheet.value=e.target.value;
+        const list=document.getElementById('gate-list');
+        if(list) list.innerHTML=suggestListHTML(S.sheet.value);
+      });
+    }
+  }
 }
 function openSheet(planId){
   if(planId!==S.sheet.planId) S.addonSel={GreenPower:false,EVPowerUp:false};
-  S.sheet={view:'plan',planId};
+  S.sheet={view:'plan',planId,pendingPlan:null,value:'',repriced:false};
   renderSheet();
 }
-function closeSheet(){S.sheet.view=null;renderSheet();}
+function closeSheet(){S.sheet.view=null;S.sheet.pendingPlan=null;S.sheet.repriced=false;renderSheet();}
 
 /* ── Your quote ─────────────────────────────────────────────── */
 function quoteRowHTML(pictoHTML,name,detail,price,editStep,subs){
@@ -559,7 +614,7 @@ function quoteHTML(lo){
   const inner=`
   <div style="text-align:center;padding-bottom:18px">
     <h1 class="t28" style="margin:0 0 6px;font-weight:700">Your quote</h1>
-    <div class="t13 mut">${quoteRef()} · ${S.quote.address||'No address'}${S.quote.moving==='Moving'?' · moving in':S.quote.moving==='Renew'?' · plan change':''}${S.quote.existing==='Yes'?' · existing customer':''}</div>
+    <div class="t13 mut">${quoteRef()} · ${S.quote.address||'Postcode 3000 (estimates)'} · ${situationLabel()}</div>
   </div>
   ${rows.length?`<div style="display:flex;flex-direction:column;gap:12px">${rows.join('')}</div>`
     :`<div class="t15 mid" style="text-align:center;padding:20px 0">No products selected yet. <button data-act="edit-products" class="qlink t15">Choose products</button></div>`}
@@ -699,9 +754,35 @@ function goStep(step,push){
   window.scrollTo(0,0);
   render();
 }
+function resumeAfterDetails(){
+  const q=queueSteps();
+  const target=(S.returnStep&&(q.includes(S.returnStep)||S.returnStep==='quote'))?S.returnStep:(q[0]||'quote');
+  S.returnStep=null;
+  goStep(target);
+}
 function afterSetup(){
-  if(S.quote.ces&&S.quote.products.includes('Electricity')){goStep('ces');return;}
-  goStep(queueSteps()[0]||'quote');
+  S.editing=false;S._snap=null;
+  if(S.quote.ces&&S.quote.products.includes('Electricity')&&!S.cesSeen){S.cesSeen=true;goStep('ces');return;}
+  resumeAfterDetails();
+}
+// Address arrives via the Select gate: reprice, surface CES if needed, and
+// put the user back on the plan they were committing to.
+function gatePick(addr,ces){
+  S.quote.address=addr;S.quote.ces=ces;
+  const pend=S.sheet.pendingPlan;
+  S.sheet={view:null,planId:null,pendingPlan:null,value:'',repriced:false};
+  if(ces&&S.step==='elec'&&!S.cesSeen){
+    S.cesSeen=true;
+    S.pendingAfterCes=(pend&&['go','edr'].includes(pend))?pend:null;
+    S.returnStep='elec';
+    renderSheet();goStep('ces');
+    return;
+  }
+  renderSheet();render();
+  if(pend){
+    S.sheet={view:'plan',planId:pend,pendingPlan:null,value:'',repriced:true};
+    renderSheet();
+  }
 }
 
 /* ── Render ─────────────────────────────────────────────────── */
@@ -735,8 +816,9 @@ function render(){
 document.addEventListener('click',e=>{
   const sg=e.target.closest('[data-suggest]');
   if(sg){
-    S.quote.address=sg.getAttribute('data-suggest');
-    S.quote.ces=sg.getAttribute('data-ces')==='1';
+    const addr=sg.getAttribute('data-suggest'),ces=sg.getAttribute('data-ces')==='1';
+    if(S.sheet.view==='address'){gatePick(addr,ces);return;}
+    S.quote.address=addr;S.quote.ces=ces;
     S.setupIdx=2;render();return;
   }
   const md=e.target.closest('[data-modal]');
@@ -756,10 +838,28 @@ document.addEventListener('click',e=>{
       else S.quote.products=PRODUCTS.filter(p=>S.quote.products.includes(p)||p===v);
       render();break;}
     case'setup-done':afterSetup();break;
-    case'ces-continue':goStep(queueSteps()[0]||'quote');break;
+    case'setup-cancel':
+      // Abandon edits: restore the snapshot taken when the edit flow opened.
+      if(S._snap){S.quote=S._snap.quote;S.answers.household=S._snap.household;}
+      S.editing=false;S._snap=null;
+      resumeAfterDetails();break;
+    case'edit-details':
+      S.editing=true;S.returnStep=S.step;
+      S._snap={quote:JSON.parse(JSON.stringify(S.quote)),household:S.answers.household};
+      S.addrValue=S.quote.address;
+      S.step='setup';S.setupIdx=1;window.scrollTo(0,0);render();break;
+    case'ces-continue':{
+      const pend=S.pendingAfterCes;S.pendingAfterCes=null;
+      resumeAfterDetails();
+      if(pend){S.sheet={view:'plan',planId:pend,pendingPlan:null,value:'',repriced:true};renderSheet();}
+      break;}
     case'open-plan':openSheet(v);break;
     case'sheet-close':closeSheet();break;
     case'select':{
+      if(!S.quote.address){
+        S.sheet={view:'address',planId:null,pendingPlan:v,value:'',repriced:false};
+        renderSheet();break;
+      }
       if(S.step==='elec'){S.quote.elecPlan=v;S.quote.addons=Object.keys(S.addonSel).filter(k=>S.addonSel[k]);}
       else if(S.step==='gasp'){S.quote.gasPlan=v;}
       closeSheet();
@@ -778,7 +878,10 @@ document.addEventListener('click',e=>{
     case'est-modal':closeSheet();openModal('estimates');break;
     case'hh-set':S.answers.household=v;render();openModal('estimates');break;
     case'edit-step':goStep(v);break;
-    case'edit-products':S.step='setup';S.setupIdx=4;render();break;
+    case'edit-products':
+      S.editing=true;S.returnStep='quote';
+      S._snap={quote:JSON.parse(JSON.stringify(S.quote)),household:S.answers.household};
+      S.step='setup';S.setupIdx=4;render();break;
     case'go-signup':goStep('signup');break;
     case'edit-quote':goStep('quote');break;
     case'save-quote':openModal('savequote');break;
@@ -791,8 +894,9 @@ document.addEventListener('click',e=>{
     case'form-opt':{const[f,val]=v.split(':');S.form[f]=val;render();break;}
     case'signup-end':openModal('signupEnd');break;
     case'restart':
-      S.step='setup';S.setupIdx=1;S.quoteRef=null;S.addrValue='';
-      S.quote={address:'',ces:false,moving:null,existing:null,products:[],elecPlan:null,gasPlan:null,lpg:null,net:null,addons:[]};
+      S.step='elec';S.setupIdx=1;S.quoteRef=null;S.addrValue='';
+      S.quote=DEFAULT_QUOTE();
+      S.editing=false;S.returnStep=null;S.cesSeen=false;S.pendingAfterCes=null;S._snap=null;
       S.addonSel={GreenPower:false,EVPowerUp:false};
       S.form={name:'',email:'',mobile:'',conc:null,life:null};
       closeSheet();window.scrollTo(0,0);render();break;
@@ -809,8 +913,8 @@ window.addEventListener('keydown',e=>{
   }
 });
 window.addEventListener('popstate',e=>{
-  const st=e.state||{step:'setup',setupIdx:1};
-  S.step=st.step||'setup';
+  const st=e.state||{step:'elec',setupIdx:1};
+  S.step=st.step||'elec';
   if(st.setupIdx) S.setupIdx=st.setupIdx;
   render();
 });
@@ -829,7 +933,7 @@ window.addEventListener('resize',()=>{
 /* ── Init (restore saved quote from ?q=) ────────────────────── */
 const _qp=new URLSearchParams(location.search).get('q');
 if(_qp&&restoreQuote(_qp)) history.replaceState({step:'quote'},'','');
-else history.replaceState({step:'setup',setupIdx:1},'','');
+else history.replaceState({step:'elec',setupIdx:1},'','');
 _lastSig=layoutSig();
 render();
 })();
